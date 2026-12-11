@@ -55,6 +55,9 @@ class QueueItem:
     error_message: str = ""
     elapsed_time_sec: float = 0.0
     output_folder: str = ""
+    source_type: str = "local"
+    remote_url: str = ""
+    remote_path: str = ""
 
     def __post_init__(self) -> None:
         if isinstance(self.file_path, str):
@@ -66,7 +69,7 @@ class QueueItem:
         if not self.artist:
             self.artist = "Unknown Artist"
 
-        if self.size_bytes <= 0:
+        if self.size_bytes <= 0 and self.source_type != "github":
             try:
                 if self.file_path.is_file():
                     self.size_bytes = self.file_path.stat().st_size
@@ -92,7 +95,7 @@ class QueueItem:
         if self.album:
             parts.append(self.album)
         if not parts:
-            return self.file_path.name
+            return self.remote_path or self.file_path.name
         return " — ".join(parts)
 
 
@@ -106,15 +109,21 @@ class QueueModel:
         self._lock = threading.RLock()
         self._items: List[QueueItem] = []
         self._items_by_id: Dict[str, QueueItem] = {}
-        self._paths_seen: Dict[str, str] = {}  # resolved path string -> item_id
+        self._paths_seen: Dict[str, str] = {}  # dedup key -> item_id
+
+    @staticmethod
+    def _dedup_key(item: QueueItem) -> str:
+        if item.source_type == "github":
+            return f"github::{item.remote_url or item.remote_path or item.file_path}"
+        return str(item.file_path.resolve())
 
     def add_item(self, item: QueueItem) -> bool:
         """
         Add a single QueueItem to the queue.
-        Returns True if added, False if duplicate file_path already exists.
+        Returns True if added, False if duplicate file_path/remote_url already exists.
         """
         with self._lock:
-            resolved = str(item.file_path.resolve())
+            resolved = self._dedup_key(item)
             if resolved in self._paths_seen:
                 existing_id = self._paths_seen[resolved]
                 existing = self._items_by_id.get(existing_id)
@@ -125,6 +134,40 @@ class QueueModel:
             self._items_by_id[item.id] = item
             self._paths_seen[resolved] = item.id
             return True
+
+    def add_github_songs(self, songs: Sequence[Any]) -> List[QueueItem]:
+        """Batch add GitHubSongEntry objects (or dicts) to the queue."""
+        added: List[QueueItem] = []
+        with self._lock:
+            for song in songs:
+                if isinstance(song, dict):
+                    repo_path = str(song.get("repo_path") or "")
+                    title = str(song.get("title") or "")
+                    artist = str(song.get("artist") or "")
+                    category = str(song.get("category") or "")
+                    size_bytes = int(song.get("size_bytes") or 0)
+                    download_url = str(song.get("download_url") or "")
+                else:
+                    repo_path = str(getattr(song, "repo_path", "") or "")
+                    title = str(getattr(song, "title", "") or "")
+                    artist = str(getattr(song, "artist", "") or "")
+                    category = str(getattr(song, "category", "") or "")
+                    size_bytes = int(getattr(song, "size_bytes", 0) or 0)
+                    download_url = str(getattr(song, "download_url", "") or "")
+
+                item = QueueItem(
+                    file_path=Path(repo_path or title or "github_song"),
+                    title=title,
+                    artist=artist,
+                    album=category,
+                    size_bytes=size_bytes,
+                    source_type="github",
+                    remote_url=download_url,
+                    remote_path=repo_path,
+                )
+                if self.add_item(item):
+                    added.append(item)
+        return added
 
     def add_files(
         self,
@@ -181,7 +224,7 @@ class QueueModel:
                 item.state = QueueItemState.REMOVED
                 self._items = [x for x in self._items if x.id != item_id]
                 self._items_by_id.pop(item_id, None)
-                resolved = str(item.file_path.resolve())
+                resolved = self._dedup_key(item)
                 self._paths_seen.pop(resolved, None)
                 return item
             return None

@@ -137,6 +137,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "--overwrite", action="store_true", help="Overwrite existing chart directories"
     )
     parser.add_argument(
+        "--github",
+        action="store_true",
+        help="Use GitHub repository as song source (default: FEStoRB/FNFestivaltoRB)",
+    )
+    parser.add_argument(
+        "--github-repo",
+        type=str,
+        default=None,
+        help="GitHub repository URL to use as song source (implies --github)",
+    )
+    parser.add_argument(
         "--desktop", action="store_true", help="Launch CustomTkinter desktop GUI instead of Web UI"
     )
     parser.add_argument(
@@ -184,6 +195,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if args.overwrite:
             app.config.overwrite = True
             app.settings_toolbar.var_overwrite.set(True)
+        if args.github or args.github_repo:
+            app.settings_toolbar.set_github_source(True, args.github_repo)
         if args.theme:
             app.advanced_card._on_theme_changed(args.theme)
 
@@ -216,6 +229,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         controller.config.charter = args.charter
     if args.overwrite:
         controller.config.overwrite = True
+    if args.github or args.github_repo:
+        controller.config.use_github_source = True
+        if args.github_repo:
+            controller.config.github_repo_url = args.github_repo
     controller.config_manager.save(controller.config)
 
     if args.input:

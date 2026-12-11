@@ -283,6 +283,191 @@ class TestWebServerEndpoints(unittest.TestCase):
             arr_after = np.array(reloaded)
             self.assertTrue(np.all(arr_after[10, 10] == [80, 80, 80]))
 
+    def test_index_html_contains_github_source_controls(self):
+        req = urllib.request.Request(f"{self.base_url}/")
+        with urllib.request.urlopen(req) as resp:
+            content = resp.read().decode("utf-8")
+            self.assertIn('id="chkUseGithubSource"', content)
+            self.assertIn('id="githubRepoUrl"', content)
+            self.assertIn('id="btnScanGithub"', content)
+            self.assertIn("https://github.com/FEStoRB/FNFestivaltoRB/tree/main", content)
+
+    def test_api_config_preserves_github_fields_on_partial_update(self):
+        payload1 = json.dumps({
+            "use_github_source": True,
+            "github_repo_url": "https://github.com/custom/charts/tree/main",
+        }).encode("utf-8")
+        req1 = urllib.request.Request(
+            f"{self.base_url}/api/config",
+            data=payload1,
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req1) as resp1:
+            data1 = json.loads(resp1.read().decode("utf-8"))
+            self.assertTrue(data1["config"]["use_github_source"])
+            self.assertEqual(
+                data1["config"]["github_repo_url"],
+                "https://github.com/custom/charts/tree/main",
+            )
+
+        # Partial update should not wipe GitHub fields
+        payload2 = json.dumps({"overwrite": True}).encode("utf-8")
+        req2 = urllib.request.Request(
+            f"{self.base_url}/api/config",
+            data=payload2,
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req2) as resp2:
+            data2 = json.loads(resp2.read().decode("utf-8"))
+            self.assertTrue(data2["config"]["overwrite"])
+            self.assertTrue(data2["config"]["use_github_source"])
+            self.assertEqual(
+                data2["config"]["github_repo_url"],
+                "https://github.com/custom/charts/tree/main",
+            )
+
+    def test_api_github_scan_and_end_to_end_convert_missing_only(self):
+        import io
+        from unittest.mock import patch
+        from fnf_fast_converter.src.pipeline import is_valid_converted_song
+        from fnf_fast_converter.tests.e2e.harness_helpers import (
+            build_complete_test_con,
+            build_synthetic_midi,
+        )
+
+        out_dir = self.temp_dir / "charts_out"
+        existing_song = out_dir / "Aqua - Barbie Girl"
+        existing_song.mkdir(parents=True, exist_ok=True)
+        (existing_song / "song.ini").write_text(
+            "[song]\nicon = fnf\nname = Barbie Girl\nartist = Aqua\n",
+            encoding="utf-8",
+        )
+        (existing_song / "notes.mid").write_bytes(build_synthetic_midi())
+        (existing_song / "song.ogg").write_bytes(b"OggS" + b"\x00" * 64)
+
+        missing_con = build_complete_test_con(
+            song_id="sandstorm",
+            title="Sandstorm",
+            artist="Darude",
+        )
+
+        tree_payload = json.dumps({
+            "truncated": False,
+            "tree": [
+                {"path": "README.md", "type": "blob", "size": 8500, "sha": "r"},
+                {
+                    "path": "fest_full_conversions/Aqua - Barbie Girl",
+                    "type": "blob",
+                    "size": 20000000,
+                    "sha": "a1",
+                },
+                {
+                    "path": "fest_full_conversions/Darude - Sandstorm",
+                    "type": "blob",
+                    "size": len(missing_con),
+                    "sha": "d1",
+                },
+            ],
+        }).encode("utf-8")
+
+        downloaded_urls = []
+
+        class _FakeResp(io.BytesIO):
+            def __init__(self, data):
+                super().__init__(data)
+                self.status = 200
+                self.headers = {}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                self.close()
+                return False
+
+        orig_urlopen = urllib.request.urlopen
+
+        def fake_urlopen(req, timeout=30.0):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            if url.startswith(self.base_url):
+                return orig_urlopen(req, timeout=timeout)
+            if "api.github.com/" in url:
+                return _FakeResp(tree_payload)
+            downloaded_urls.append(url)
+            if "Sandstorm" in url:
+                return _FakeResp(missing_con)
+            raise AssertionError(f"Should not download non-missing song: {url}")
+
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            # 1. Scan with overwrite=False -> only missing song queued
+            scan_payload = json.dumps({
+                "repo_url": "https://github.com/FEStoRB/FNFestivaltoRB/tree/main",
+                "output_dir": str(out_dir),
+                "overwrite": False,
+            }).encode("utf-8")
+            req_scan = urllib.request.Request(
+                f"{self.base_url}/api/github/scan",
+                data=scan_payload,
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(req_scan) as resp:
+                self.assertEqual(resp.status, 200)
+                scan_data = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(scan_data["success"])
+                self.assertEqual(scan_data["summary"]["total_repo_songs"], 2)
+                self.assertEqual(scan_data["summary"]["already_present_count"], 1)
+                self.assertEqual(scan_data["summary"]["missing_count"], 1)
+                self.assertEqual(scan_data["summary"]["queued_count"], 1)
+                self.assertEqual(len(scan_data["queue"]), 1)
+                self.assertEqual(scan_data["queue"][0]["source_type"], "github")
+                self.assertEqual(scan_data["queue"][0]["title"], "Sandstorm")
+                item_id = scan_data["queue"][0]["id"]
+
+            self.assertEqual(downloaded_urls, [])
+
+            # 2. Convert queued missing song end-to-end
+            start_payload = json.dumps({"item_ids": [item_id]}).encode("utf-8")
+            req_start = urllib.request.Request(
+                f"{self.base_url}/api/convert/start",
+                data=start_payload,
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(req_start) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertTrue(json.loads(resp.read().decode("utf-8"))["success"])
+
+            deadline = time.time() + 15.0
+            final_status = None
+            while time.time() < deadline:
+                with urllib.request.urlopen(f"{self.base_url}/api/status") as resp:
+                    st = json.loads(resp.read().decode("utf-8"))
+                    if not st["is_converting"] and st["queue"][0]["state"] in ("done", "error"):
+                        final_status = st
+                        break
+                time.sleep(0.05)
+
+            self.assertIsNotNone(final_status)
+            self.assertEqual(final_status["queue"][0]["state"], "done")
+            self.assertEqual(len(downloaded_urls), 1)
+            self.assertIn("Darude%20-%20Sandstorm", downloaded_urls[0])
+            self.assertTrue(is_valid_converted_song(out_dir / "Darude - Sandstorm"))
+
+            # 3. Scan with overwrite=True -> all repo songs queued
+            scan_force_payload = json.dumps({
+                "repo_url": "https://github.com/FEStoRB/FNFestivaltoRB/tree/main",
+                "output_dir": str(out_dir),
+                "overwrite": True,
+            }).encode("utf-8")
+            req_force = urllib.request.Request(
+                f"{self.base_url}/api/github/scan",
+                data=scan_force_payload,
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(req_force) as resp:
+                force_data = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(force_data["success"])
+                self.assertEqual(force_data["summary"]["queued_count"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

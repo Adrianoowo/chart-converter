@@ -12,6 +12,7 @@ import os
 import queue
 import subprocess
 import sys
+import threading
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox
@@ -19,6 +20,7 @@ from typing import Any, Dict, List, Optional, Sequence, Union
 
 import customtkinter as ctk
 
+from .github_source import DEFAULT_GITHUB_REPO_URL, plan_github_sync
 from .gui_config import AppConfig, ConfigManager
 from .gui_dnd import hook_drop_target
 from .gui_queue import QueueItem, QueueItemState, QueueModel
@@ -79,6 +81,7 @@ class FastConverterApp(ctk.CTk):
         self.stats_tracker = LiveStatsTracker(window_size=20)
         self.worker_pool = ConversionWorkerPool()
         self.event_queue: queue.Queue[WorkerEvent] = queue.Queue()
+        self._github_scan_in_progress = False
 
         # 2. Window Setup
         self.title("FNF Fast CON Converter — Rock Band to Clone Hero")
@@ -126,6 +129,8 @@ class FastConverterApp(ctk.CTk):
             on_browse_output=self._on_browse_output,
             on_toggle_advanced=self._on_toggle_advanced,
             on_config_changed=self._on_config_changed,
+            on_github_source_toggled=self._on_github_source_toggled,
+            on_scan_github=self._on_scan_github,
         )
         self.settings_toolbar.grid(row=1, column=0, sticky="ew", padx=16, pady=4)
 
@@ -226,6 +231,110 @@ class FastConverterApp(ctk.CTk):
     def _on_config_changed(self) -> None:
         """Save updated settings to disk."""
         self.config_manager.save(self.config)
+
+    def _on_github_source_toggled(self, enabled: bool) -> None:
+        """Log when GitHub repo source mode is enabled or disabled."""
+        state_lbl = "enabled" if enabled else "disabled"
+        self.log_console.append_log(
+            f"GitHub repository song source {state_lbl}.",
+            level="INFO",
+        )
+
+    def _on_scan_github(self, auto_start: bool = False) -> None:
+        """Scan output directory for existing songs, diff against GitHub repo, and queue missing songs."""
+        if self.worker_pool.is_running() or self._github_scan_in_progress:
+            return
+
+        output_dir = self.settings_toolbar.get_output_dir()
+        if not output_dir:
+            messagebox.showwarning(
+                "Missing Output Directory",
+                "Please select an Output Directory before scanning the GitHub repository.",
+            )
+            return
+
+        repo_url = self.settings_toolbar.get_github_repo_url() or DEFAULT_GITHUB_REPO_URL
+        self.config.output_dir = output_dir
+        self.config.github_repo_url = repo_url
+        self.config_manager.save(self.config)
+
+        self._github_scan_in_progress = True
+        self.settings_toolbar.btn_scan_github.configure(
+            state="disabled", text="⏳ Scanning..."
+        )
+        self.log_console.append_log(
+            f"Scanning '{output_dir}' and fetching GitHub catalog from '{repo_url}'...",
+            level="INFO",
+        )
+
+        overwrite = self.config.overwrite
+
+        def _worker() -> None:
+            try:
+                plan = plan_github_sync(
+                    output_dir=output_dir,
+                    repo_url=repo_url,
+                    overwrite=overwrite,
+                    progress_log=lambda m: self.after(
+                        0, lambda msg=m: self.log_console.append_log(msg, level="INFO")
+                    ),
+                )
+                self.after(
+                    0,
+                    lambda p=plan: self._apply_github_scan_result(
+                        p, auto_start=auto_start
+                    ),
+                )
+            except Exception as exc:
+                self.after(
+                    0,
+                    lambda e=exc: self._handle_github_scan_error(
+                        e, auto_start=auto_start
+                    ),
+                )
+
+        threading.Thread(
+            target=_worker, name="GitHubRepoScanThread", daemon=True
+        ).start()
+
+    def _apply_github_scan_result(self, plan: Any, auto_start: bool = False) -> None:
+        """Apply discovered missing GitHub songs to the queue on the Tk main thread."""
+        self._github_scan_in_progress = False
+        self.settings_toolbar.btn_scan_github.configure(text="🔍 Scan Repo")
+        self.settings_toolbar._sync_github_controls_state()
+
+        self.queue_model.clear()
+        self.queue_table.clear()
+        self.stats_tracker.reset()
+        self.progress_view.reset()
+
+        new_items = self.queue_model.add_github_songs(plan.songs_to_convert)
+        if new_items:
+            self.queue_table.add_items_lazy(new_items)
+        self._update_queue_counts()
+
+        if not new_items:
+            msg = (
+                f"All {plan.total_repo_songs} song(s) in the GitHub repository already "
+                "exist locally. Nothing missing to download."
+            )
+            self.log_console.append_log(msg, level="INFO")
+            if auto_start:
+                messagebox.showinfo("No Missing Songs", msg)
+            return
+
+        if auto_start:
+            self._on_start_conversion()
+
+    def _handle_github_scan_error(
+        self, exc: Exception, auto_start: bool = False
+    ) -> None:
+        """Handle GitHub scan errors cleanly on the Tk main thread."""
+        self._github_scan_in_progress = False
+        self.settings_toolbar.btn_scan_github.configure(text="🔍 Scan Repo")
+        self.settings_toolbar._sync_github_controls_state()
+        self.log_console.append_log(f"GitHub scan failed: {exc}", level="ERROR")
+        messagebox.showerror("GitHub Scan Failed", str(exc))
 
     def _on_select_all(self) -> None:
         """Toggle select all items in queue."""
@@ -352,8 +461,18 @@ class FastConverterApp(ctk.CTk):
         if not item:
             return
 
+        is_github = getattr(item, "source_type", "local") == "github"
+
         if action == "reveal":
-            reveal_in_file_manager(item.file_path)
+            if is_github:
+                if item.output_folder and Path(item.output_folder).is_dir():
+                    reveal_in_file_manager(Path(item.output_folder))
+                elif self.config.output_dir and Path(self.config.output_dir).is_dir():
+                    reveal_in_file_manager(Path(self.config.output_dir))
+                else:
+                    reveal_in_file_manager(Path.cwd())
+            else:
+                reveal_in_file_manager(item.file_path)
         elif action == "open_output":
             if item.output_folder and Path(item.output_folder).is_dir():
                 reveal_in_file_manager(Path(item.output_folder))
@@ -362,10 +481,15 @@ class FastConverterApp(ctk.CTk):
             else:
                 reveal_in_file_manager(Path.cwd())
         elif action == "copy_path":
+            path_to_copy = (
+                (item.remote_url or item.remote_path or str(item.file_path))
+                if is_github
+                else str(item.file_path.resolve())
+            )
             self.clipboard_clear()
-            self.clipboard_append(str(item.file_path.resolve()))
+            self.clipboard_append(path_to_copy)
             self.log_console.append_log(
-                f"Copied path to clipboard: {item.file_path}",
+                f"Copied path to clipboard: {path_to_copy}",
                 level="INFO",
             )
         elif action == "select_all":
@@ -373,11 +497,12 @@ class FastConverterApp(ctk.CTk):
         elif action == "deselect_all":
             self._on_deselect_all()
         elif action == "view_error":
+            source_label = (item.remote_url or item.remote_path) if is_github else str(item.file_path)
             if item.state == QueueItemState.ERROR:
                 msg = item.error_message or "Unknown error."
                 messagebox.showerror(
                     f"Error Details — {item.display_title}",
-                    f"File: {item.file_path}\n\nError:\n{msg}",
+                    f"Source: {source_label}\n\nError:\n{msg}",
                 )
             else:
                 messagebox.showinfo(
@@ -408,9 +533,11 @@ class FastConverterApp(ctk.CTk):
         # Get pending items
         pending_items = self.queue_model.get_pending_items()
         if not pending_items:
-            # If all are done/error, prompt or suggest retry
             counts = self.queue_model.counts()
             if counts["total"] == 0:
+                if self.config.use_github_source:
+                    self._on_scan_github(auto_start=True)
+                    return
                 messagebox.showinfo(
                     "Empty Queue",
                     "Please add Rock Band CON files to the queue before converting.",
@@ -492,9 +619,12 @@ class FastConverterApp(ctk.CTk):
 
         elif etype == WorkerEventType.ITEM_COMPLETED and iid:
             elapsed = data.get("elapsed_time", 0.0)
-            msg = data.get("message", "")
+            out_dir = str(data.get("output_dir", ""))
             self.queue_model.set_item_state(
-                iid, QueueItemState.DONE, elapsed_time_sec=elapsed
+                iid,
+                QueueItemState.DONE,
+                elapsed_time_sec=elapsed,
+                output_folder=out_dir,
             )
             self.queue_table.update_row_state(
                 iid, QueueItemState.DONE, elapsed_sec=elapsed

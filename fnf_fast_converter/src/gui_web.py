@@ -23,6 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Union
 
+from .github_source import DEFAULT_GITHUB_REPO_URL, plan_github_sync
 from .gui_config import AppConfig, ConfigManager
 from .gui_queue import QueueItem, QueueItemState, QueueModel
 from .gui_scanner import peek_con_metadata, scan_directory_for_con_files
@@ -155,6 +156,9 @@ class WebAppController:
                         "elapsed_sec": it.elapsed_time_sec,
                         "error_message": it.error_message,
                         "selected": it.id in self.selected_ids,
+                        "source_type": getattr(it, "source_type", "local"),
+                        "remote_url": getattr(it, "remote_url", ""),
+                        "remote_path": getattr(it, "remote_path", ""),
                     }
                 )
             return result
@@ -173,6 +177,54 @@ class WebAppController:
         if not discovered:
             return 0
         return self.add_files(discovered)
+
+    def scan_github_repo(
+        self,
+        repo_url: Optional[str] = None,
+        output_dir: Optional[str] = None,
+        overwrite: Optional[bool] = None,
+        replace_queue: bool = True,
+    ) -> Dict[str, Any]:
+        """Scan output directory for existing songs, diff against GitHub repo, and queue missing songs."""
+        with self._lock:
+            if repo_url is not None and str(repo_url).strip():
+                self.config.github_repo_url = str(repo_url).strip()
+            if output_dir is not None and str(output_dir).strip():
+                self.config.output_dir = str(output_dir).strip()
+            if overwrite is not None:
+                self.config.overwrite = bool(overwrite)
+            self.config_manager.save(self.config)
+
+            target_repo = self.config.github_repo_url or DEFAULT_GITHUB_REPO_URL
+            target_out = self.config.output_dir or "./output"
+            do_overwrite = self.config.overwrite
+
+        plan = plan_github_sync(
+            output_dir=target_out,
+            repo_url=target_repo,
+            overwrite=do_overwrite,
+            progress_log=lambda msg: self.add_log(msg, "info"),
+        )
+
+        with self._lock:
+            if replace_queue:
+                self.queue_model.clear()
+                self.selected_ids.clear()
+                self.stats_tracker.reset()
+
+            added_items = self.queue_model.add_github_songs(plan.songs_to_convert)
+            for it in added_items:
+                self.selected_ids.add(it.id)
+
+        return {
+            "repo_url": plan.repo_ref.web_url,
+            "total_repo_songs": plan.total_repo_songs,
+            "local_existing_count": plan.local_existing_count,
+            "already_present_count": len(plan.matched_existing),
+            "missing_count": len(plan.missing_songs),
+            "queued_count": len(added_items),
+            "overwrite": do_overwrite,
+        }
 
     def remove_items(self, item_ids: Sequence[str]) -> None:
         with self._lock:
@@ -365,9 +417,48 @@ def create_web_handler(controller: WebAppController):
 
             if path == "/api/config":
                 if payload:
-                    controller.config = AppConfig.from_dict(payload)
+                    merged = {**controller.config.to_dict(), **payload}
+                    controller.config = AppConfig.from_dict(merged)
                     controller.config_manager.save(controller.config)
                 self._send_json({"success": True, "config": controller.config.to_dict()})
+                return
+
+            if path == "/api/github/scan":
+                if controller.worker_pool.is_running():
+                    self._send_json(
+                        {
+                            "success": False,
+                            "error": "Conversion in progress. Cancel before rescanning.",
+                        },
+                        status=409,
+                    )
+                    return
+
+                repo_url = payload.get("repo_url")
+                output_dir = payload.get("output_dir")
+                overwrite = payload.get("overwrite")
+                replace_queue = payload.get("replace_queue", True)
+
+                try:
+                    summary = controller.scan_github_repo(
+                        repo_url=repo_url,
+                        output_dir=output_dir,
+                        overwrite=overwrite,
+                        replace_queue=bool(replace_queue),
+                    )
+                    self._send_json(
+                        {
+                            "success": True,
+                            "summary": summary,
+                            "queue": controller.get_queue_items_dict(),
+                        }
+                    )
+                except ValueError as exc:
+                    controller.add_log(f"Invalid GitHub URL: {exc}", "error")
+                    self._send_json({"success": False, "error": str(exc)}, status=400)
+                except Exception as exc:
+                    controller.add_log(f"GitHub scan failed: {exc}", "error")
+                    self._send_json({"success": False, "error": str(exc)}, status=502)
                 return
 
             if path == "/api/browse/output":

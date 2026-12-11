@@ -146,6 +146,7 @@ def build_pyinstaller_command(paths, windowed=True):
         "fnf_fast_converter.src.cli",
         "fnf_fast_converter.src.gui_web",
         "fnf_fast_converter.src.repair",
+        "fnf_fast_converter.src.github_source",
     ]
     
     cmd = [
@@ -277,7 +278,7 @@ def copy_distribution_assets(paths):
     print(f"  [+] Generated standalone repair launcher: Run_Repair.bat")
 
     # Generate release ZIP archive
-    zip_base = paths["dist_root"] / "FNF_Fast_Converter-v1.1.2-windows-x64"
+    zip_base = paths["dist_root"] / "FNF_Fast_Converter-v2.0.0-windows-x64"
     zip_path = shutil.make_archive(str(zip_base), "zip", root_dir=str(paths["dist_root"]), base_dir="FNF_Fast_Converter")
     print(f"  [+] Created distribution ZIP: {Path(zip_path).name} ({os.path.getsize(zip_path) / (1024*1024):.2f} MB)")
     print("  [OK] Bundle assembly complete.\n")

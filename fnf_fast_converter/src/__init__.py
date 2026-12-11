@@ -2,7 +2,7 @@
 fnf_fast_converter - High-Speed Native Rock Band CON to Clone Hero Converter
 """
 
-__version__ = "1.1.2"
+__version__ = "2.0.0"
 
 try:
     from .stfs import STFSPackage, STFSError, STFSEntry, STFSHeader
@@ -46,6 +46,24 @@ try:
         BatchConverter,
         BatchConversionProgress,
         BatchConversionStats,
+    )
+except ImportError:
+    pass
+
+try:
+    from .github_source import (
+        DEFAULT_GITHUB_REPO_URL,
+        GitHubRepoRef,
+        GitHubSongEntry,
+        ExistingSongIndex,
+        GitHubSyncPlan,
+        GitHubBatchConverter,
+        DownloadCancelledError,
+        parse_github_repo_url,
+        scan_existing_output_songs,
+        fetch_github_repo_songs,
+        plan_github_sync,
+        download_github_con_bytes,
     )
 except ImportError:
     pass

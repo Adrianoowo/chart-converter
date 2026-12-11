@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import List, Optional
 
 try:
+    from .github_source import DEFAULT_GITHUB_REPO_URL, GitHubBatchConverter
     from .pipeline import (
         BatchConversionProgress,
         BatchConversionStats,
@@ -31,6 +32,7 @@ except (ImportError, ValueError):
     pkg_dir = Path(__file__).resolve().parent.parent
     if str(pkg_dir) not in sys.path:
         sys.path.insert(0, str(pkg_dir))
+    from src.github_source import DEFAULT_GITHUB_REPO_URL, GitHubBatchConverter
     from src.pipeline import (
         BatchConversionProgress,
         BatchConversionStats,
@@ -40,7 +42,7 @@ except (ImportError, ValueError):
         sanitize_folder_name,
     )
 
-__version__ = "1.1.2"
+__version__ = "2.0.0"
 
 # Reference baseline for speed comparisons (Onyx CLI average per song: 15.323s)
 ONYX_BASELINE_SECONDS = 15.323
@@ -279,6 +281,27 @@ Examples:
         help="Disable recursive scanning of input subdirectories.",
     )
     parser.add_argument(
+        "--github",
+        dest="github",
+        action="store_true",
+        default=False,
+        help="Use GitHub repository as song source (default: FEStoRB/FNFestivaltoRB).",
+    )
+    parser.add_argument(
+        "--github-repo",
+        dest="github_repo",
+        type=str,
+        default=None,
+        help=f"GitHub repository URL or owner/repo to use as song source (implies --github; default: {DEFAULT_GITHUB_REPO_URL}).",
+    )
+    parser.add_argument(
+        "--github-token",
+        dest="github_token",
+        type=str,
+        default=None,
+        help="Optional GitHub API token (or set GITHUB_TOKEN env var).",
+    )
+    parser.add_argument(
         "--benchmark",
         dest="benchmark",
         action="store_true",
@@ -294,15 +317,17 @@ Examples:
 
     args = parser.parse_args(argv)
 
+    use_github = bool(args.github or args.github_repo is not None)
+    repo_url = args.github_repo or DEFAULT_GITHUB_REPO_URL
     input_path = Path(args.input)
     output_dir = Path(args.output)
 
-    if not input_path.exists():
+    if not use_github and not input_path.exists():
         print(f"[ERROR] Input path does not exist: {input_path}", file=sys.stderr)
         return 1
 
     # Benchmark mode handler
-    if args.benchmark:
+    if args.benchmark and not use_github:
         return run_benchmark(
             input_path=input_path,
             output_dir=output_dir,
@@ -314,7 +339,10 @@ Examples:
         print("=" * 72)
         print(f"  fnf_fast_converter v{__version__} — Rock Band CON to Clone Hero")
         print("=" * 72)
-        print(f"Input:        {input_path.resolve()}")
+        if use_github:
+            print(f"GitHub Repo:  {repo_url}")
+        else:
+            print(f"Input:        {input_path.resolve()}")
         print(f"Output:       {output_dir.resolve()}")
         print(f"Workers:      {args.threads}")
         print(f"Overwrite:    {args.force}")
@@ -347,20 +375,49 @@ Examples:
             if prog.processed % 10 == 0 or prog.processed == prog.total:
                 print(line.strip())
 
-    converter = BatchConverter(
-        input_path=input_path,
-        output_dir=output_dir,
-        num_workers=args.threads,
-        overwrite=args.force,
-        charter=args.charter,
-        quality=args.quality,
-        dry_run=args.dry_run,
-        recursive=not args.no_recursive,
-        progress_callback=progress_callback,
-    )
+    def log_callback(msg: str) -> None:
+        if args.quiet:
+            return
+        if args.verbose:
+            if is_tty:
+                print(f"\n{msg}")
+            else:
+                print(msg)
+        elif msg.startswith(("Scanning ", "Found ", "GitHub catalog:")):
+            print(msg)
 
     t_start = time.perf_counter()
-    stats = converter.run()
+    if use_github:
+        converter = GitHubBatchConverter(
+            output_dir=output_dir,
+            repo_url=repo_url,
+            num_workers=args.threads,
+            overwrite=args.force,
+            charter=args.charter,
+            quality=args.quality,
+            dry_run=args.dry_run,
+            token=args.github_token,
+            progress_callback=progress_callback,
+            log_callback=log_callback,
+        )
+        try:
+            stats = converter.run()
+        except (ValueError, RuntimeError) as exc:
+            print(f"[ERROR] {exc}", file=sys.stderr)
+            return 1
+    else:
+        converter = BatchConverter(
+            input_path=input_path,
+            output_dir=output_dir,
+            num_workers=args.threads,
+            overwrite=args.force,
+            charter=args.charter,
+            quality=args.quality,
+            dry_run=args.dry_run,
+            recursive=not args.no_recursive,
+            progress_callback=progress_callback,
+        )
+        stats = converter.run()
     t_end = time.perf_counter()
 
     if is_tty and not args.quiet:

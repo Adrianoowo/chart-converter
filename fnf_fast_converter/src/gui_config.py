@@ -14,6 +14,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from .github_source import DEFAULT_GITHUB_REPO_URL
+
 
 @dataclass
 class AppConfig:
@@ -28,6 +30,8 @@ class AppConfig:
     auto_scroll_logs: bool = True
     window_width: int = 1100
     window_height: int = 750
+    use_github_source: bool = False
+    github_repo_url: str = DEFAULT_GITHUB_REPO_URL
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert config to dictionary."""
@@ -69,6 +73,15 @@ class AppConfig:
             if theme_val not in ("Dark", "Light", "System"):
                 theme_val = "Dark"
             filtered["dark_theme"] = theme_val
+
+        if "use_github_source" in filtered:
+            filtered["use_github_source"] = bool(filtered["use_github_source"])
+
+        if "github_repo_url" in filtered:
+            filtered["github_repo_url"] = (
+                str(filtered["github_repo_url"] or "").strip()
+                or DEFAULT_GITHUB_REPO_URL
+            )
 
         return cls(**filtered)
 

@@ -22,6 +22,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Union
 
 import customtkinter as ctk
 
+from .github_source import DEFAULT_GITHUB_REPO_URL
 from .gui_config import AppConfig
 from .gui_queue import QueueItem, QueueItemState, format_byte_size
 from .gui_stats import format_duration, format_throughput
@@ -87,7 +88,7 @@ class HeaderView(ctk.CTkFrame):
 
 
 class SettingsToolbarView(ctk.CTkFrame):
-    """Settings toolbar for output directory, overwrite toggle, and advanced settings expander."""
+    """Settings toolbar for output directory, GitHub song source, overwrite toggle, and advanced settings expander."""
 
     def __init__(
         self,
@@ -96,6 +97,8 @@ class SettingsToolbarView(ctk.CTkFrame):
         on_browse_output: Callable[[], None],
         on_toggle_advanced: Callable[[], None],
         on_config_changed: Callable[[], None],
+        on_github_source_toggled: Optional[Callable[[bool], None]] = None,
+        on_scan_github: Optional[Callable[[], None]] = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(
@@ -110,6 +113,8 @@ class SettingsToolbarView(ctk.CTkFrame):
         self.on_browse_output = on_browse_output
         self.on_toggle_advanced = on_toggle_advanced
         self.on_config_changed = on_config_changed
+        self.on_github_source_toggled = on_github_source_toggled
+        self.on_scan_github = on_scan_github
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -175,6 +180,53 @@ class SettingsToolbarView(ctk.CTkFrame):
         )
         self.btn_advanced.grid(row=0, column=4, padx=(4, 16), pady=10)
 
+        # Row 1: GitHub Repository Song Source
+        self.var_use_github = ctk.BooleanVar(value=self.config.use_github_source)
+        self.switch_github = ctk.CTkSwitch(
+            self,
+            text="GitHub Repo Source",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            variable=self.var_use_github,
+            command=self._on_switch_github,
+            progress_color=COLOR_ACCENT,
+        )
+        self.switch_github.grid(row=1, column=0, padx=(16, 8), pady=(0, 10), sticky="w")
+
+        self.entry_github_url = ctk.CTkEntry(
+            self,
+            placeholder_text=DEFAULT_GITHUB_REPO_URL,
+            font=ctk.CTkFont(size=12),
+            fg_color="#121214",
+            border_color=COLOR_BORDER,
+            text_color=COLOR_TEXT_MAIN,
+        )
+        self.entry_github_url.insert(
+            0, self.config.github_repo_url or DEFAULT_GITHUB_REPO_URL
+        )
+        self.entry_github_url.grid(
+            row=1, column=1, columnspan=3, padx=4, pady=(0, 10), sticky="ew"
+        )
+        self.entry_github_url.bind("<FocusOut>", lambda e: self._on_github_url_changed())
+        self.entry_github_url.bind("<Return>", lambda e: self._on_github_url_changed())
+
+        self.btn_scan_github = ctk.CTkButton(
+            self,
+            text="🔍 Scan Repo",
+            width=110,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color="#27272a",
+            hover_color="#3f3f46",
+            command=self._on_scan_github_clicked,
+        )
+        self.btn_scan_github.grid(row=1, column=4, padx=(4, 16), pady=(0, 10))
+        self._sync_github_controls_state()
+
+    def _sync_github_controls_state(self) -> None:
+        enabled = bool(self.var_use_github.get())
+        state = "normal" if enabled else "disabled"
+        self.entry_github_url.configure(state=state)
+        self.btn_scan_github.configure(state=state)
+
     def set_output_dir(self, path_str: str) -> None:
         self.entry_out.delete(0, "end")
         self.entry_out.insert(0, path_str)
@@ -184,6 +236,22 @@ class SettingsToolbarView(ctk.CTkFrame):
     def get_output_dir(self) -> str:
         return self.entry_out.get().strip()
 
+    def get_github_repo_url(self) -> str:
+        val = self.entry_github_url.get().strip()
+        return val or DEFAULT_GITHUB_REPO_URL
+
+    def set_github_source(self, enabled: bool, url: Optional[str] = None) -> None:
+        self.var_use_github.set(bool(enabled))
+        self.config.use_github_source = bool(enabled)
+        if url is not None:
+            clean_url = url.strip() or DEFAULT_GITHUB_REPO_URL
+            self.entry_github_url.configure(state="normal")
+            self.entry_github_url.delete(0, "end")
+            self.entry_github_url.insert(0, clean_url)
+            self.config.github_repo_url = clean_url
+        self._sync_github_controls_state()
+        self.on_config_changed()
+
     def _on_entry_changed(self) -> None:
         self.config.output_dir = self.get_output_dir()
         self.on_config_changed()
@@ -191,6 +259,24 @@ class SettingsToolbarView(ctk.CTkFrame):
     def _on_switch_overwrite(self) -> None:
         self.config.overwrite = self.var_overwrite.get()
         self.on_config_changed()
+
+    def _on_switch_github(self) -> None:
+        enabled = bool(self.var_use_github.get())
+        self.config.use_github_source = enabled
+        self._sync_github_controls_state()
+        if self.on_github_source_toggled:
+            self.on_github_source_toggled(enabled)
+        self.on_config_changed()
+
+    def _on_github_url_changed(self) -> None:
+        self.config.github_repo_url = self.get_github_repo_url()
+        self.on_config_changed()
+
+    def _on_scan_github_clicked(self) -> None:
+        self.config.github_repo_url = self.get_github_repo_url()
+        self.on_config_changed()
+        if self.on_scan_github:
+            self.on_scan_github()
 
 
 class AdvancedSettingsCard(ctk.CTkFrame):

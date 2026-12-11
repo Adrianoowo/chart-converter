@@ -144,6 +144,7 @@ def build_pyinstaller_command(paths, windowed=True):
         "fnf_fast_converter.src.image",
         "fnf_fast_converter.src.ini",
         "fnf_fast_converter.src.cli",
+        "fnf_fast_converter.src.github_source",
     ]
     
     cmd = [

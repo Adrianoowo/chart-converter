@@ -501,6 +501,25 @@
         <input type="checkbox" id="chkOverwrite"> Overwrite Existing
       </label>
     </div>
+    <div style="margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--card-border);">
+      <div class="settings-grid">
+        <label class="checkbox-label" for="chkUseGithubSource">
+          <input type="checkbox" id="chkUseGithubSource"> Use GitHub Repo as Song Source
+        </label>
+      </div>
+      <div id="githubSourcePanel" style="display:none; margin-top: 10px;">
+        <div class="settings-grid">
+          <label for="githubRepoUrl">GitHub Repo URL:</label>
+          <div class="path-input-group">
+            <input type="text" id="githubRepoUrl" placeholder="https://github.com/FEStoRB/FNFestivaltoRB/tree/main" value="https://github.com/FEStoRB/FNFestivaltoRB/tree/main">
+            <button class="btn btn-primary" id="btnScanGithub">🔍 Scan Repo</button>
+          </div>
+        </div>
+        <div id="githubSummary" style="margin-top: 6px; font-size: 12px; color: var(--text-muted);">
+          When Overwrite Existing is off, scanning checks the output directory first and queues only missing songs from the repo.
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- Advanced Settings Expander -->
@@ -594,6 +613,7 @@
 
   <script>
     // App State
+    const DEFAULT_GITHUB_REPO_URL = "https://github.com/FEStoRB/FNFestivaltoRB/tree/main";
     let queueItems = [];
     let isConverting = false;
     let pollInterval = null;
@@ -601,6 +621,11 @@
     // Elements
     const outputDirInput = document.getElementById("outputDir");
     const chkOverwrite = document.getElementById("chkOverwrite");
+    const chkUseGithubSource = document.getElementById("chkUseGithubSource");
+    const githubSourcePanel = document.getElementById("githubSourcePanel");
+    const githubRepoUrlInput = document.getElementById("githubRepoUrl");
+    const btnScanGithub = document.getElementById("btnScanGithub");
+    const githubSummary = document.getElementById("githubSummary");
     const workerThreadsInput = document.getElementById("workerThreads");
     const stemThreadsInput = document.getElementById("stemThreads");
     const charterNameInput = document.getElementById("charterName");
@@ -616,6 +641,10 @@
     const progressThroughput = document.getElementById("progressThroughput");
     const progressElapsed = document.getElementById("progressElapsed");
 
+    function updateGithubPanelVisibility() {
+      githubSourcePanel.style.display = chkUseGithubSource.checked ? "block" : "none";
+    }
+
     // Init: Load Config & Queue
     async function init() {
       try {
@@ -624,6 +653,9 @@
         if (data.config) {
           outputDirInput.value = data.config.output_dir || "";
           chkOverwrite.checked = !!data.config.overwrite;
+          chkUseGithubSource.checked = !!data.config.use_github_source;
+          githubRepoUrlInput.value = data.config.github_repo_url || DEFAULT_GITHUB_REPO_URL;
+          updateGithubPanelVisibility();
           workerThreadsInput.value = data.config.worker_threads || 4;
           stemThreadsInput.value = data.config.stem_threads || 2;
           charterNameInput.value = data.config.charter || "Dansla116";
@@ -684,12 +716,16 @@
           badgeText = "Error ⚠";
         }
 
+        const subtitleText = it.source_type === "github"
+          ? `GitHub • ${it.remote_path || it.file_path}`
+          : it.file_path;
+
         html += `
           <tr data-id="${it.id}">
             <td><input type="checkbox" class="row-chk" data-id="${it.id}" ${it.selected ? "checked" : ""} ${isConverting ? "disabled" : ""}></td>
             <td>
               <div class="song-title-cell">${escapeHtml(it.title || it.filename)}</div>
-              <div class="song-subtitle-cell">${escapeHtml(it.file_path)}</div>
+              <div class="song-subtitle-cell">${escapeHtml(subtitleText)}</div>
             </td>
             <td>
               <div class="song-title-cell" style="font-weight:normal;">${escapeHtml(it.artist || "Unknown Artist")}</div>
@@ -733,6 +769,8 @@
       const config = {
         output_dir: outputDirInput.value.trim(),
         overwrite: chkOverwrite.checked,
+        use_github_source: chkUseGithubSource.checked,
+        github_repo_url: githubRepoUrlInput.value.trim() || DEFAULT_GITHUB_REPO_URL,
         worker_threads: parseInt(workerThreadsInput.value) || 4,
         stem_threads: parseInt(stemThreadsInput.value) || 2,
         charter: charterNameInput.value.trim() || "Dansla116"
@@ -748,9 +786,81 @@
 
     outputDirInput.addEventListener("change", saveConfig);
     chkOverwrite.addEventListener("change", saveConfig);
+    chkUseGithubSource.addEventListener("change", () => {
+      updateGithubPanelVisibility();
+      saveConfig();
+    });
+    githubRepoUrlInput.addEventListener("change", saveConfig);
     workerThreadsInput.addEventListener("change", saveConfig);
     stemThreadsInput.addEventListener("change", saveConfig);
     charterNameInput.addEventListener("change", saveConfig);
+
+    async function scanGithubRepo() {
+      const outDir = outputDirInput.value.trim();
+      if (!outDir) {
+        alert("Please select or specify an output directory first so existing songs can be checked.");
+        outputDirInput.focus();
+        return null;
+      }
+
+      const repoUrl = githubRepoUrlInput.value.trim() || DEFAULT_GITHUB_REPO_URL;
+      githubRepoUrlInput.value = repoUrl;
+      await saveConfig();
+
+      btnScanGithub.disabled = true;
+      btnScanGithub.textContent = "⏳ Scanning...";
+      githubSummary.textContent = "Scanning output directory and fetching GitHub repository catalog...";
+      log(`Scanning output directory '${outDir}' and comparing against GitHub repo '${repoUrl}'...`, "info");
+
+      try {
+        const res = await fetch("/api/github/scan", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            repo_url: repoUrl,
+            output_dir: outDir,
+            overwrite: chkOverwrite.checked
+          })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+          const errMsg = data.error || "GitHub repository scan failed.";
+          githubSummary.textContent = `Error: ${errMsg}`;
+          log(`GitHub scan failed: ${errMsg}`, "error");
+          alert(errMsg);
+          return null;
+        }
+
+        if (data.queue) {
+          queueItems = data.queue;
+          renderQueue();
+        }
+
+        const s = data.summary || {};
+        if (s.overwrite) {
+          githubSummary.textContent = `Repo: ${s.total_repo_songs || 0} songs • Overwrite enabled • Queued all ${s.queued_count || 0} song(s).`;
+        } else {
+          githubSummary.textContent = `Repo: ${s.total_repo_songs || 0} songs • Local matches skipped: ${s.already_present_count || 0} • Missing queued: ${s.missing_count || 0}.`;
+        }
+        log(githubSummary.textContent, "info");
+        return data;
+      } catch (err) {
+        const msg = "Failed to scan GitHub repository: " + err;
+        githubSummary.textContent = msg;
+        log(msg, "error");
+        alert(msg);
+        return null;
+      } finally {
+        btnScanGithub.disabled = isConverting;
+        btnScanGithub.textContent = "🔍 Scan Repo";
+      }
+    }
+
+    btnScanGithub.addEventListener("click", () => {
+      if (!isConverting) {
+        scanGithubRepo();
+      }
+    });
 
     // Browse Output Folder
     document.getElementById("btnBrowseOutput").addEventListener("click", async () => {
@@ -960,6 +1070,20 @@
           return;
         }
 
+        if (chkUseGithubSource.checked && queueItems.length === 0) {
+          const scanRes = await scanGithubRepo();
+          if (!scanRes) {
+            return;
+          }
+          if (queueItems.length === 0) {
+            const s = scanRes.summary || {};
+            const msg = `All ${s.total_repo_songs || 0} GitHub repository songs already exist locally in '${outDir}'. Nothing missing to download.`;
+            log(msg, "info");
+            alert(msg);
+            return;
+          }
+        }
+
         if (queueItems.length === 0) {
           alert("Please add at least one Rock Band CON song to convert.");
           return;
@@ -994,6 +1118,9 @@
 
     function updateConversionUI(converting) {
       isConverting = converting;
+      chkUseGithubSource.disabled = converting;
+      githubRepoUrlInput.disabled = converting;
+      btnScanGithub.disabled = converting;
       if (converting) {
         btnMainAction.textContent = "⛔ Cancel Conversion";
         btnMainAction.className = "btn btn-danger";

@@ -70,7 +70,7 @@ class TestCLIExecution:
             main(["--version"])
         assert excinfo.value.code == 0
         captured = capsys.readouterr()
-        assert "1.1.2" in captured.out
+        assert "2.0.0" in captured.out
 
     def test_cli_nonexistent_input_returns_code_1(self, capsys):
         """Verify non-existent input path returns exit code 1."""
@@ -165,3 +165,96 @@ class TestCLIExecution:
         assert "Performance Benchmark Suite" in captured.out
         assert "Speedup over Onyx Baseline:" in captured.out
         assert "Fast Resume Check Latency:" in captured.out
+
+    def test_cli_github_source_skips_existing_and_supports_force_and_dry_run(self, tmp_path, capsys):
+        """Verify --github scans output_dir first, skips existing without downloading, and honors --force/--dry-run."""
+        import json
+        from fnf_fast_converter.src.pipeline import is_valid_converted_song
+        from fnf_fast_converter.tests.e2e.harness_helpers import build_synthetic_midi
+
+        out_dir = tmp_path / "out_github"
+        existing = out_dir / "Aqua - Barbie Girl"
+        existing.mkdir(parents=True, exist_ok=True)
+        (existing / "song.ini").write_text(
+            "[song]\nicon = fnf\nname = Barbie Girl\nartist = Aqua\n",
+            encoding="utf-8",
+        )
+        (existing / "notes.mid").write_bytes(build_synthetic_midi())
+        (existing / "song.ogg").write_bytes(b"OggS" + b"\x00" * 64)
+
+        con_barbie = build_complete_test_con(
+            song_id="barbiegirl", title="Barbie Girl", artist="Aqua"
+        )
+        con_sandstorm = build_complete_test_con(
+            song_id="sandstorm", title="Sandstorm", artist="Darude"
+        )
+
+        tree_payload = json.dumps({
+            "truncated": False,
+            "tree": [
+                {"path": "README.md", "type": "blob", "size": 8500, "sha": "r"},
+                {
+                    "path": "fest_full_conversions/Aqua - Barbie Girl",
+                    "type": "blob",
+                    "size": len(con_barbie),
+                    "sha": "a1",
+                },
+                {
+                    "path": "fest_full_conversions/Darude - Sandstorm",
+                    "type": "blob",
+                    "size": len(con_sandstorm),
+                    "sha": "d1",
+                },
+            ],
+        }).encode("utf-8")
+
+        downloaded_urls = []
+
+        class _FakeResp(io.BytesIO):
+            def __init__(self, data: bytes) -> None:
+                super().__init__(data)
+                self.status = 200
+                self.headers = {}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                self.close()
+                return False
+
+        def fake_urlopen(req, timeout=30.0):
+            url = req.full_url
+            if "api.github.com/" in url:
+                return _FakeResp(tree_payload)
+            downloaded_urls.append(url)
+            if "Sandstorm" in url:
+                return _FakeResp(con_sandstorm)
+            if "Barbie%20Girl" in url:
+                return _FakeResp(con_barbie)
+            raise AssertionError(f"Unexpected download URL: {url}")
+
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            # 1. Dry-run: zero downloads
+            code_dry = main(["--github", "-o", str(out_dir), "--dry-run", "-q"])
+            assert code_dry == 0
+            assert downloaded_urls == []
+
+            # 2. Overwrite off: skips Aqua - Barbie Girl without downloading, converts Darude - Sandstorm
+            code_sync = main(["--github", "-o", str(out_dir), "-q"])
+            assert code_sync == 0
+            assert len(downloaded_urls) == 1
+            assert "Darude%20-%20Sandstorm" in downloaded_urls[0]
+            assert is_valid_converted_song(out_dir / "Darude - Sandstorm")
+            cap_sync = capsys.readouterr()
+            assert "Skipped (Up to date):    1" in cap_sync.out
+            assert "Successfully Converted:  1" in cap_sync.out
+
+            # 3. Overwrite on (--force): downloads and converts both songs
+            downloaded_urls.clear()
+            code_force = main(["--github", "-o", str(out_dir), "--force", "-q"])
+            assert code_force == 0
+            assert len(downloaded_urls) == 2
+            cap_force = capsys.readouterr()
+            assert "Successfully Converted:  2" in cap_force.out
+            assert "Skipped (Up to date):    0" in cap_force.out

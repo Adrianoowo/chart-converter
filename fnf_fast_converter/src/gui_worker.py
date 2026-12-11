@@ -17,6 +17,12 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Union
 
+from .github_source import (
+    DownloadCancelledError,
+    ExistingSongIndex,
+    download_github_con_bytes,
+    scan_existing_output_songs,
+)
 from .gui_config import AppConfig
 from .gui_queue import QueueItem, QueueItemState
 from .pipeline import convert_con_to_song_folder
@@ -114,8 +120,9 @@ class ConversionWorkerPool:
         item: QueueItem,
         config: AppConfig,
         event_queue: queue.Queue[WorkerEvent],
+        existing_index: Optional[ExistingSongIndex] = None,
     ) -> None:
-        """Worker task converting a single song file."""
+        """Worker task converting a single song file (local or GitHub remote)."""
         if self._cancel_event.is_set():
             return
 
@@ -128,22 +135,83 @@ class ConversionWorkerPool:
             )
         )
 
-        event_queue.put(
-            WorkerEvent(
-                event_type=WorkerEventType.LOG_MESSAGE,
-                item_id=item.id,
-                data={
-                    "message": f"Starting conversion: {item.display_title} ({item.file_path.name})",
-                    "level": "INFO",
-                },
-            )
+        is_github = (
+            getattr(item, "source_type", "local") == "github"
+            and bool(getattr(item, "remote_url", ""))
         )
-
         t0 = time.perf_counter()
+
         try:
+            con_input: Union[bytes, Path]
+            if is_github:
+                if not config.overwrite and existing_index is not None:
+                    match_key = item.remote_path or item.file_path.name
+                    if existing_index.find_match(match_key) is not None:
+                        elapsed = max(0.001, time.perf_counter() - t0)
+                        skip_msg = f"[SKIPPED] {item.display_title}"
+                        event_queue.put(
+                            WorkerEvent(
+                                event_type=WorkerEventType.ITEM_SKIPPED,
+                                item_id=item.id,
+                                data={"elapsed_time": elapsed, "message": skip_msg},
+                            )
+                        )
+                        event_queue.put(
+                            WorkerEvent(
+                                event_type=WorkerEventType.LOG_MESSAGE,
+                                item_id=item.id,
+                                data={"message": skip_msg, "level": "WARNING"},
+                            )
+                        )
+                        return
+
+                event_queue.put(
+                    WorkerEvent(
+                        event_type=WorkerEventType.LOG_MESSAGE,
+                        item_id=item.id,
+                        data={
+                            "message": f"Downloading from GitHub: {item.display_title} ({item.remote_path or item.file_path.name})",
+                            "level": "INFO",
+                        },
+                    )
+                )
+                try:
+                    con_input = download_github_con_bytes(
+                        item.remote_url,
+                        cancel_event=self._cancel_event,
+                    )
+                except DownloadCancelledError:
+                    event_queue.put(
+                        WorkerEvent(
+                            event_type=WorkerEventType.LOG_MESSAGE,
+                            item_id=item.id,
+                            data={
+                                "message": f"Cancelled download: {item.display_title}",
+                                "level": "WARNING",
+                            },
+                        )
+                    )
+                    return
+
+                if self._cancel_event.is_set():
+                    return
+            else:
+                event_queue.put(
+                    WorkerEvent(
+                        event_type=WorkerEventType.LOG_MESSAGE,
+                        item_id=item.id,
+                        data={
+                            "message": f"Starting conversion: {item.display_title} ({item.file_path.name})",
+                            "level": "INFO",
+                        },
+                    )
+                )
+                con_input = item.file_path
+
+            out_base = config.output_dir or "./output"
             success, msg = convert_con_to_song_folder(
-                con_data_or_path=item.file_path,
-                output_dir=config.output_dir or "./output",
+                con_data_or_path=con_input,
+                output_dir=out_base,
                 charter=config.charter or "Dansla116",
                 overwrite=config.overwrite,
                 audio_threads=config.stem_threads,
@@ -167,11 +235,26 @@ class ConversionWorkerPool:
                         )
                     )
                 else:
+                    folder_name = (
+                        msg.replace("[CONVERTED] ", "", 1).strip()
+                        if "[CONVERTED]" in msg
+                        else ""
+                    )
+                    out_dir_str = (
+                        str(Path(out_base) / folder_name)
+                        if folder_name
+                        else str(out_base)
+                    )
                     event_queue.put(
                         WorkerEvent(
                             event_type=WorkerEventType.ITEM_COMPLETED,
                             item_id=item.id,
-                            data={"elapsed_time": elapsed, "message": msg},
+                            data={
+                                "elapsed_time": elapsed,
+                                "message": msg,
+                                "output_dir": out_dir_str,
+                                "title": item.display_title,
+                            },
                         )
                     )
                     event_queue.put(
@@ -224,6 +307,15 @@ class ConversionWorkerPool:
         num_workers = max(1, config.worker_threads)
         futures: List[Future[None]] = []
 
+        existing_index: Optional[ExistingSongIndex] = None
+        if not config.overwrite and any(
+            getattr(it, "source_type", "local") == "github" for it in items
+        ):
+            try:
+                existing_index = scan_existing_output_songs(config.output_dir or "./output")
+            except Exception as exc:
+                logger.warning(f"Failed pre-scanning output directory: {exc}")
+
         try:
             with ThreadPoolExecutor(
                 max_workers=num_workers, thread_name_prefix="CONWorker"
@@ -235,7 +327,11 @@ class ConversionWorkerPool:
                     if self._cancel_event.is_set():
                         break
                     fut = executor.submit(
-                        self._convert_single_item, item, config, event_queue
+                        self._convert_single_item,
+                        item,
+                        config,
+                        event_queue,
+                        existing_index,
                     )
                     futures.append(fut)
 
