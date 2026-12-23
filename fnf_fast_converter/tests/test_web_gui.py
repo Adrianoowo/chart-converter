@@ -115,6 +115,7 @@ class TestWebServerEndpoints(unittest.TestCase):
             content = resp.read().decode("utf-8")
             self.assertIn("FNF Fast Converter", content)
             self.assertIn('table id="queueTable"', content)
+            self.assertIn('id="btnQuitApp"', content)
 
     def test_api_init(self):
         req = urllib.request.Request(f"{self.base_url}/api/init")
@@ -467,6 +468,20 @@ class TestWebServerEndpoints(unittest.TestCase):
                 force_data = json.loads(resp.read().decode("utf-8"))
                 self.assertTrue(force_data["success"])
                 self.assertEqual(force_data["summary"]["queued_count"], 2)
+
+    def test_api_shutdown_stops_server(self):
+        req = urllib.request.Request(
+            f"{self.base_url}/api/shutdown",
+            data=b"{}",
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req) as resp:
+            self.assertEqual(resp.status, 200)
+            data = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(data["success"])
+
+        self.server_thread.join(timeout=3.0)
+        self.assertFalse(self.server_thread.is_alive(), "Server thread should stop after /api/shutdown")
 
 
 if __name__ == "__main__":

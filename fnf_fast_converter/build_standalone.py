@@ -104,7 +104,7 @@ def clean_previous_builds(paths):
     print("  [OK] Clean complete.\n")
 
 
-def build_pyinstaller_command(paths, windowed=True):
+def build_pyinstaller_command(paths, windowed=False):
     """Construct PyInstaller argument list with all necessary hooks and assets."""
     entry_point = paths["repo_root"] / "run_gui.py"
     if not entry_point.is_file():
@@ -228,10 +228,17 @@ def copy_distribution_assets(paths):
     # Create convenience launcher inside standalone folder
     launcher_content = (
         "@echo off\r\n"
-        "title FNF Fast Converter\r\n"
+        "title FNF Fast Converter - Close this window or press Ctrl+C to quit\r\n"
         "cd /d \"%~dp0\"\r\n"
-        "start \"\" \"%~dp0FNF_Fast_Converter.exe\" %*\r\n"
-        "exit /b 0\r\n"
+        "echo Close this window or press Ctrl+C at any time to stop FNF Fast Converter.\r\n"
+        "echo.\r\n"
+        "\"%~dp0FNF_Fast_Converter.exe\" %*\r\n"
+        "if errorlevel 1 (\r\n"
+        "    echo.\r\n"
+        "    echo [ERROR] FNF Fast Converter exited with an error.\r\n"
+        "    pause\r\n"
+        ")\r\n"
+        "exit /b %ERRORLEVEL%\r\n"
     )
     launcher_path = out_dir / "Run_Converter.bat"
     launcher_path.write_text(launcher_content, encoding="utf-8")
@@ -292,7 +299,8 @@ def verify_distribution(paths):
 
 def main():
     parser = argparse.ArgumentParser(description="Build Standalone FNF Fast Converter Executable")
-    parser.add_argument("--console", action="store_true", help="Build with console window visible (for debugging)")
+    parser.add_argument("--console", action="store_true", help="Build with console window visible (default)")
+    parser.add_argument("--windowed", action="store_true", help="Hide console window (not recommended for Web UI)")
     parser.add_argument("--no-clean", action="store_true", help="Skip cleaning previous build artifacts")
     args = parser.parse_args()
     
@@ -302,7 +310,7 @@ def main():
         check_prerequisites()
         if not args.no_clean:
             clean_previous_builds(paths)
-        cmd = build_pyinstaller_command(paths, windowed=not args.console)
+        cmd = build_pyinstaller_command(paths, windowed=args.windowed and not args.console)
         execute_build(cmd)
         copy_distribution_assets(paths)
         verify_distribution(paths)

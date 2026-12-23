@@ -97,7 +97,7 @@ NON_SONG_FILENAMES = {
     "makefile",
     "dockerfile",
 }
-USER_AGENT = "fnf-fast-converter/2.0.0"
+USER_AGENT = "fnf-fast-converter/2.0.1"
 
 _LIGATURE_TABLE = str.maketrans(
     {

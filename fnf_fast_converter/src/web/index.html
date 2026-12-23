@@ -445,8 +445,9 @@
       <h1>FNF Fast Converter</h1>
       <p>Rock Band CON to Clone Hero Converter</p>
     </div>
-    <div>
+    <div style="display:flex; gap:8px; align-items:center;">
       <button class="btn" id="btnOpenRepairModal" style="border: 1px solid var(--card-border); background: #1c1c20; font-size: 12px; padding: 7px 14px;">🛠️ Fix Library (Art & Icons)</button>
+      <button class="btn" id="btnQuitApp" style="border: 1px solid rgba(220, 38, 38, 0.55); background: #1f1416; color: #fca5a5; font-size: 12px; padding: 7px 14px;" title="Stop the converter server and close the app">⏻ Quit</button>
     </div>
   </header>
 
@@ -1299,6 +1300,38 @@
         btnRunRepair.textContent = "🚀 Run Library Repair";
       }
     });
+
+    // Quit App Handler
+    const btnQuitApp = document.getElementById("btnQuitApp");
+    if (btnQuitApp) {
+      btnQuitApp.addEventListener("click", async () => {
+        const msg = isConverting
+          ? "A conversion is currently running. Stop it and quit FNF Fast Converter?"
+          : "Stop the server and quit FNF Fast Converter?";
+        if (!confirm(msg)) {
+          return;
+        }
+        btnQuitApp.disabled = true;
+        btnQuitApp.textContent = "Stopping...";
+        if (pollInterval) {
+          clearInterval(pollInterval);
+          pollInterval = null;
+        }
+        try {
+          await fetch("/api/shutdown", { method: "POST" });
+        } catch (err) {
+          // Expected if the server shuts down immediately
+        }
+        document.body.innerHTML = `
+          <div style="display:flex; align-items:center; justify-content:center; min-height:70vh; padding:24px;">
+            <div class="card" style="max-width:460px; text-align:center; padding:28px 24px;">
+              <h2 style="margin-bottom:8px; color:var(--text-main);">FNF Fast Converter Stopped</h2>
+              <p style="color:var(--text-muted); font-size:13px;">The background server has been shut down cleanly. You can close this browser tab now.</p>
+            </div>
+          </div>
+        `;
+      });
+    }
 
     // Run Init
     init();

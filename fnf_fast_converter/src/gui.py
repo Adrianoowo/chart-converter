@@ -251,7 +251,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     print("      FNF Fast Converter — Simple Web Interface")
     print("====================================================================")
     print(f"Running locally at: {url}")
-    print("Press Ctrl+C to stop the server.")
+    print("To close: click Quit in the web UI, close this window, or press Ctrl+C.")
     print("====================================================================")
 
     if not args.no_browser:

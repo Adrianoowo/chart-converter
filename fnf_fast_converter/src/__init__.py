@@ -2,7 +2,7 @@
 fnf_fast_converter - High-Speed Native Rock Band CON to Clone Hero Converter
 """
 
-__version__ = "2.0.0"
+__version__ = "2.0.1"
 
 try:
     from .stfs import STFSPackage, STFSError, STFSEntry, STFSHeader

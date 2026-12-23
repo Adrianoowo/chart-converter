@@ -567,6 +567,26 @@ def create_web_handler(controller: WebAppController):
                     self._send_json({"success": False, "error": str(exc)}, status=400)
                 return
 
+            if path == "/api/shutdown":
+                controller.add_log("Shutdown requested from Web UI. Stopping server...")
+                self._send_json({"success": True, "message": "Shutting down..."})
+
+                def _shutdown_server(srv: Any) -> None:
+                    time.sleep(0.15)
+                    try:
+                        controller.stop()
+                    except Exception:
+                        pass
+                    if srv is not None and hasattr(srv, "shutdown"):
+                        srv.shutdown()
+
+                threading.Thread(
+                    target=_shutdown_server,
+                    args=(getattr(self, "server", None),),
+                    daemon=True,
+                ).start()
+                return
+
             self.send_error(404, "Not Found")
 
     return FastConverterHandler
@@ -589,7 +609,7 @@ def run_web_server(
     print("      FNF Fast Converter — Simple Web Interface")
     print("====================================================================")
     print(f"Running locally at: {url}")
-    print("Press Ctrl+C to stop the server.")
+    print("To close: click Quit in the web UI, close this window, or press Ctrl+C.")
     print("====================================================================")
 
     if open_browser:
